@@ -1,4 +1,7 @@
 import logging
+import math
+import re
+from datetime import datetime
 
 import requests
 
@@ -25,6 +28,23 @@ TIMEZONE = "Europe/Lisbon"
 # Number of forecast days
 FORECAST_DAYS = 7
 
+FORECAST_TIMESTAMP_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}\Z")
+MEASUREMENT_FIELDS = {
+    "marine": (
+        "swell_wave_height",
+        "swell_wave_period",
+        "swell_wave_direction",
+    ),
+    "weather": (
+        "wind_speed_10m",
+        "wind_direction_10m",
+    ),
+}
+
+
+class ForecastDataError(ValueError):
+    """Raised when an upstream response has an unusable forecast structure."""
+
 
 def get_marine_forecast():
     """
@@ -41,6 +61,7 @@ def get_marine_forecast():
         ),
         "forecast_days": FORECAST_DAYS,
         "timezone": TIMEZONE,
+        "length_unit": "metric",
     }
 
     response = requests.get(
@@ -67,6 +88,7 @@ def get_weather_forecast():
         ),
         "forecast_days": FORECAST_DAYS,
         "timezone": TIMEZONE,
+        "wind_speed_unit": "kmh",
     }
 
     response = requests.get(
@@ -183,6 +205,75 @@ def get_forecasts():
     weather_data = get_weather_forecast()
 
     return build_forecasts(marine_data, weather_data)
+
+
+def validate_forecast_data(data, source):
+    if not isinstance(data, dict):
+        raise ForecastDataError(f"{source} response must be an object")
+
+    hourly = data.get("hourly")
+    if not isinstance(hourly, dict):
+        raise ForecastDataError(f"{source} hourly data must be an object")
+
+    timestamps = hourly.get("time")
+    if not isinstance(timestamps, list):
+        raise ForecastDataError(f"{source} timestamps must be a list")
+
+    for timestamp in timestamps:
+        if (
+            not isinstance(timestamp, str)
+            or not FORECAST_TIMESTAMP_PATTERN.fullmatch(timestamp)
+        ):
+            raise ForecastDataError(
+                f"{source} contains a malformed timestamp"
+            )
+        try:
+            parsed_timestamp = datetime.strptime(
+                timestamp,
+                "%Y-%m-%dT%H:%M",
+            )
+        except ValueError as exc:
+            raise ForecastDataError(
+                f"{source} contains a malformed timestamp"
+            ) from exc
+        if parsed_timestamp.strftime("%Y-%m-%dT%H:%M") != timestamp:
+            raise ForecastDataError(
+                f"{source} contains a malformed timestamp"
+            )
+
+    for field in MEASUREMENT_FIELDS[source]:
+        values = hourly.get(field)
+        if values is not None and not isinstance(values, list):
+            raise ForecastDataError(
+                f"{source} measurement {field} must be a list or null"
+            )
+        if values is not None:
+            for value in values:
+                if value is None:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ForecastDataError(
+                        f"{source} measurement {field} must contain only "
+                        "numbers or null"
+                    )
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise ForecastDataError(
+                        f"{source} measurement {field} must contain only "
+                        "finite numbers or null"
+                    )
+
+
+def get_api_forecasts():
+    """Retrieve forecasts after validating structures required by the API."""
+    marine_data = get_marine_forecast()
+    weather_data = get_weather_forecast()
+
+    validate_forecast_data(marine_data, "marine")
+    validate_forecast_data(weather_data, "weather")
+
+    return build_forecasts(marine_data, weather_data)
+
+
 def build_daily_summary(forecasts):
     """
     Aggregate hourly forecasts into daily summaries.
