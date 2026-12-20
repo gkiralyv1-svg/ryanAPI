@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="{{ language }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ t["projects_title"] }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="{{ url_for('static', filename='projects.js') }}" defer></script>
+</head>
+<body class="projects-page">
+    <main class="projects-shell">
+        <header class="projects-header">
+            <p class="projects-eyebrow">{{ t["projects_eyebrow"] }}</p>
+            <h1>{{ t["projects_title"] }}</h1>
+            <p class="projects-intro">{{ t["projects_intro"] }}</p>
+            <p class="projects-subtitle">{{ t["projects_subtitle"] }}</p>
+        </header>
+
+        <section class="projects-grid" aria-label="{{ t['projects_accessible_label'] }}">
+            <article class="project-card project-card--breezehunt">
+                <a
+                    class="project-card-hitarea"
+                    href="{{ url_for('breezehunt') }}"
+                    aria-label="{{ t['open_breezehunt'] }}"
+                ></a>
+                <nav class="project-language" aria-label="{{ t['language'] }}">
+                    <a
+                        href="{{ url_for('set_language', language='hu', next=url_for('projects')) }}"
+                        {% if language == 'hu' %}class="active" aria-current="true"{% endif %}
+                        aria-label="{{ t['language_hungarian'] }}"
+                    >HU</a>
+                    <span aria-hidden="true">|</span>
+                    <a
+                        href="{{ url_for('set_language', language='en', next=url_for('projects')) }}"
+                        {% if language == 'en' %}class="active" aria-current="true"{% endif %}
+                        aria-label="{{ t['language_english'] }}"
+                    >EN</a>
+                </nav>
+                <span class="project-icon" aria-hidden="true">🌊</span>
+                <h2>BreezeHunt</h2>
+                <p>{{ t["breezehunt_description"] }}</p>
+                <span class="project-link">{{ t["breezehunt_open"] }} <span aria-hidden="true">→</span></span>
+            </article>
+
+            <article class="project-card project-card--ryanair">
+                <a
+                    class="project-card-hitarea"
+                    href="{{ url_for('index') }}"
+                    aria-label="{{ t['open_ryanair'] }}"
+                ></a>
+                <nav class="project-language" aria-label="{{ t['language'] }}">
+                    <a
+                        href="{{ url_for('set_language', language='hu', next=url_for('projects')) }}"
+                        {% if language == 'hu' %}class="active" aria-current="true"{% endif %}
+                        aria-label="{{ t['language_hungarian'] }}"
+                    >HU</a>
+                    <span aria-hidden="true">|</span>
+                    <a
+                        href="{{ url_for('set_language', language='en', next=url_for('projects')) }}"
+                        {% if language == 'en' %}class="active" aria-current="true"{% endif %}
+                        aria-label="{{ t['language_english'] }}"
+                    >EN</a>
+                </nav>
+                <span class="project-icon" aria-hidden="true">✈</span>
+                <h2>Ryanair Finder</h2>
+                <p>{{ t["ryanair_description"] }}</p>
+                <span class="project-link">{{ t["ryanair_open"] }} <span aria-hidden="true">→</span></span>
+            </article>
+        </section>
+    </main>
+</body>
+</html>

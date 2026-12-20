@@ -1,14 +1,30 @@
 import os
 from datetime import date
 from decimal import Decimal
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
 from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
-from requests.exceptions import HTTPError, RequestException
+from requests.exceptions import HTTPError, RequestException, Timeout
 from .cli import get_airports, get_destinations_for_origin, get_ryanair_fares
 from .config import HOME_CITY
 from .translations import TRANSLATIONS
-from breezehunt.forecast import get_forecasts, build_daily_summary
+from breezehunt.analysis import AnalysisCalculationError, analyze_periods
+from breezehunt.forecast import (
+    LATITUDE,
+    LONGITUDE,
+    TIMEZONE,
+    ForecastDataError,
+    build_daily_summary,
+    get_api_forecasts,
+    get_forecasts,
+)
+from breezehunt.retrieval import (
+    AnalysisDataError,
+    AnalysisDateRangeError,
+    fetch_marine_analysis,
+    parse_date_range,
+)
 
 
 
@@ -73,6 +89,14 @@ def set_language(language):
         abort(404)
 
     session["language"] = language
+    next_path = request.args.get("next")
+    if next_path in {
+        url_for("projects"),
+        url_for("breezehunt"),
+        url_for("index"),
+    }:
+        return redirect(next_path)
+
     referrer = request.referrer
     if referrer:
         parsed_referrer = urlparse(referrer)
@@ -95,6 +119,105 @@ def destinations(origin):
         return jsonify({"error": "Route lookup unavailable"}), 502
 
 
+def _breezehunt_api_error(status, code, message, retry_after=None):
+    response = jsonify({
+        "error": {
+            "code": code,
+            "message": message,
+        },
+    })
+    response.status_code = status
+    response.headers["Cache-Control"] = "no-store"
+    if retry_after is not None:
+        response.headers["Retry-After"] = retry_after
+    return response
+
+
+def _reliable_retry_after(response):
+    if response is None:
+        return None
+
+    value = response.headers.get("Retry-After", "").strip()
+    if value.isascii() and value.isdecimal():
+        return value
+
+    if value:
+        try:
+            parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value
+
+    return None
+
+
+@app.route("/api/breezehunt/forecast")
+def breezehunt_forecast_api():
+    try:
+        forecasts = sorted(
+            get_api_forecasts(),
+            key=lambda forecast: forecast["time"],
+        )
+        daily_summary = sorted(
+            build_daily_summary(forecasts),
+            key=lambda day: day["date"],
+        )
+
+        response = jsonify({
+            "location": {
+                "name": "Nazaré",
+                "latitude": LATITUDE,
+                "longitude": LONGITUDE,
+            },
+            "timezone": TIMEZONE,
+            "units": {
+                "swell_height": "m",
+                "swell_period": "s",
+                "swell_direction": "degrees",
+                "wind_speed": "km/h",
+                "wind_direction": "degrees",
+            },
+            "hourly": forecasts,
+            "daily": daily_summary,
+        })
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Timeout:
+        return _breezehunt_api_error(
+            504,
+            "upstream_timeout",
+            "The forecast provider did not respond in time.",
+        )
+    except HTTPError as exc:
+        response = exc.response
+        status = response.status_code if response is not None else None
+        if status == 429:
+            return _breezehunt_api_error(
+                503,
+                "upstream_rate_limited",
+                "The forecast provider is temporarily rate-limited.",
+                _reliable_retry_after(response),
+            )
+        return _breezehunt_api_error(
+            502,
+            "upstream_error",
+            "The forecast provider returned an unsuccessful response.",
+        )
+    except (ForecastDataError, RequestException):
+        return _breezehunt_api_error(
+            502,
+            "upstream_error",
+            "The forecast provider returned an invalid response.",
+        )
+    except Exception:
+        app.logger.exception("Breezehunt API forecast processing failed")
+        return _breezehunt_api_error(
+            500,
+            "internal_server_error",
+            "An unexpected server error occurred.",
+        )
+
+
 @app.route("/breezehunt")
 def breezehunt():
     try:
@@ -115,7 +238,106 @@ def breezehunt():
     )
 
 
+@app.route("/breezehunt/analysis")
+def breezehunt_period_analysis():
+    return render_template("period_analysis.html")
+
+
+@app.route("/api/breezehunt/analysis")
+def breezehunt_period_analysis_api():
+    try:
+        start_date, end_date = parse_date_range(
+            request.args.get("start_date"),
+            request.args.get("end_date"),
+        )
+        start_text = start_date.isoformat()
+        end_text = end_date.isoformat()
+        retrieved = fetch_marine_analysis(start_text, end_text)
+        analysis = analyze_periods(
+            retrieved["records"],
+            start_text,
+            end_text,
+        )
+
+        response = jsonify({
+            "location": {
+                "name": "Nazaré",
+                "latitude": LATITUDE,
+                "longitude": LONGITUDE,
+            },
+            "timezone": TIMEZONE,
+            "source": {
+                "type": "forecast",
+                "label": (
+                    "Forecast data, not verified historical observations."
+                ),
+            },
+            "requested_range": {
+                "start": start_text,
+                "end": end_text,
+            },
+            "available_forecast_window": retrieved["available_window"],
+            "units": {
+                "swell_wave_height": "m",
+                "swell_wave_period": "s",
+                "swell_wave_peak_period": "s",
+                "swell_wave_direction": "degrees",
+                "period_difference": "s",
+            },
+            **analysis,
+        })
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except AnalysisDateRangeError as exc:
+        return _breezehunt_api_error(
+            400,
+            "invalid_date_range",
+            str(exc),
+        )
+    except Timeout:
+        return _breezehunt_api_error(
+            504,
+            "upstream_timeout",
+            "The forecast provider did not respond in time.",
+        )
+    except HTTPError as exc:
+        upstream_response = exc.response
+        if (
+            upstream_response is not None
+            and upstream_response.status_code == 429
+        ):
+            return _breezehunt_api_error(
+                503,
+                "upstream_rate_limited",
+                "The forecast provider is temporarily rate-limited.",
+                _reliable_retry_after(upstream_response),
+            )
+        return _breezehunt_api_error(
+            502,
+            "upstream_error",
+            "The forecast provider returned an unsuccessful response.",
+        )
+    except (AnalysisCalculationError, AnalysisDataError, RequestException):
+        return _breezehunt_api_error(
+            502,
+            "upstream_error",
+            "The forecast provider returned invalid analysis data.",
+        )
+    except Exception:
+        app.logger.exception("Breezehunt period analysis failed")
+        return _breezehunt_api_error(
+            500,
+            "internal_server_error",
+            "An unexpected server error occurred.",
+        )
+
+
 @app.route("/")
+def projects():
+    return render_template("landing.html")
+
+
+@app.route("/ryanair")
 def index():
     airports = get_airports()
     cities = sorted(airports.keys())

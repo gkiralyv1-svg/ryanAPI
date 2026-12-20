@@ -1,39 +1,155 @@
-from decimal import Decimal
-
-from ryanapi.cli import build_city_airport_map, filter_available_fares, normalize_city_name
+from ryanapi import cli, web
 from ryanapi.translations import TRANSLATIONS
-from ryanapi.web import VALID_CURRENCIES
 
 
-def test_normalize_city_name():
-    assert normalize_city_name("  Budapest  ") == "budapest"
-    assert normalize_city_name("PORTO") == "porto"
-
-
-def test_build_city_airport_map():
+def test_get_airports_groups_records_by_lowercase_city_code(monkeypatch):
     records = [
-        {"city": "Budapest", "iataCode": "BUD"},
-        {"city": "Budapest", "iataCode": "FRA"},
-        {"city": "Porto", "iataCode": "OPO"},
+        {"cityCode": "BUD", "iataCode": "BUD"},
+        {"cityCode": "BUD", "iataCode": "FRA"},
+        {"cityCode": "OPO", "iataCode": "OPO"},
+        {"cityCode": "", "iataCode": "XXX"},
+        {"cityCode": "MAD", "iataCode": ""},
+        {"iataCode": "YYY"},
     ]
-    mapping = build_city_airport_map(records)
-    assert mapping["budapest"] == ["BUD", "FRA"]
-    assert mapping["porto"] == ["OPO"]
+    calls = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return records
+
+    def fake_get(url, timeout):
+        calls.append((url, timeout))
+        return FakeResponse()
+
+    monkeypatch.setattr(cli.requests, "get", fake_get)
+
+    airports = cli.get_airports()
+
+    assert airports == {
+        "bud": ["BUD", "FRA"],
+        "opo": ["OPO"],
+    }
+    assert calls == [
+        (
+            "https://www.ryanair.com/api/views/locate/3/airports/en/active",
+            30,
+        ),
+    ]
 
 
-def test_filter_available_fares():
+def test_search_filters_fares_by_max_price_and_hides_unavailable(
+    monkeypatch,
+):
+    airports = {
+        "budapest": ["BUD"],
+        "barcelona": ["BCN"],
+    }
+    calls = []
     fares = [
-        {"unavailable": True, "price": {"value": 50, "currencyCode": "EUR"}},
-        {"day": "2026-10-04", "price": {"value": 19.99, "currencyCode": "EUR"}},
-        {"day": "2026-10-05", "price": {"value": 40.0, "currencyCode": "EUR"}},
+        {
+            "unavailable": True,
+            "day": "2026-10-03",
+            "price": {"value": 15, "currencyCode": "EUR"},
+        },
+        {
+            "day": "2026-10-04",
+            "departureDate": "2026-10-04T08:00:00",
+            "arrivalDate": "2026-10-04T11:00:00",
+            "price": {"value": 19.99, "currencyCode": "EUR"},
+        },
+        {
+            "day": "2026-10-05",
+            "departureDate": "2026-10-05T08:00:00",
+            "arrivalDate": "2026-10-05T11:00:00",
+            "price": {"value": 40.0, "currencyCode": "EUR"},
+        },
     ]
 
-    assert len(filter_available_fares(fares, max_price=Decimal("30"))) == 1
-    assert filter_available_fares(fares)[0]["day"] == "2026-10-04"
+    def fake_get_ryanair_fares(origin, destination, month, currency):
+        calls.append((origin, destination, month, currency))
+        return {"outbound": {"fares": fares}}
+
+    monkeypatch.setattr(web, "get_airports", lambda: airports)
+    monkeypatch.setattr(web, "get_ryanair_fares", fake_get_ryanair_fares)
+
+    response = web.app.test_client().post(
+        "/search",
+        data={
+            "origin": "budapest",
+            "destination": "barcelona",
+            "month": "2026-10",
+            "currency": "EUR",
+            "max_price": "30",
+        },
+    )
+
+    page = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert "2026-10-04" in page
+    assert "19.99" in page
+    assert "2026-10-03" not in page
+    assert "2026-10-05" not in page
+    assert calls == [
+        ("BUD", "BCN", "2026-10-01", "EUR"),
+        ("BCN", "BUD", "2026-10-01", "EUR"),
+    ]
 
 
-def test_currency_validation():
-    assert VALID_CURRENCIES == {"EUR", "HUF"}
+def test_search_accepts_only_eur_and_huf_currency(monkeypatch):
+    airports = {
+        "budapest": ["BUD"],
+        "barcelona": ["BCN"],
+    }
+    calls = []
+
+    def fake_get_ryanair_fares(origin, destination, month, currency):
+        calls.append((origin, destination, month, currency))
+        return {"outbound": {"fares": []}}
+
+    monkeypatch.setattr(web, "get_airports", lambda: airports)
+    monkeypatch.setattr(web, "get_ryanair_fares", fake_get_ryanair_fares)
+
+    client = web.app.test_client()
+    for currency in ("EUR", "HUF"):
+        response = client.post(
+            "/search",
+            data={
+                "origin": "budapest",
+                "destination": "barcelona",
+                "month": "2026-10",
+                "currency": currency,
+            },
+        )
+        assert response.status_code == 200
+        assert TRANSLATIONS["hu"]["error_currency"] not in (
+            response.get_data(as_text=True)
+        )
+
+    assert calls == [
+        ("BUD", "BCN", "2026-10-01", "EUR"),
+        ("BCN", "BUD", "2026-10-01", "EUR"),
+        ("BUD", "BCN", "2026-10-01", "HUF"),
+        ("BCN", "BUD", "2026-10-01", "HUF"),
+    ]
+
+    response = client.post(
+        "/search",
+        data={
+            "origin": "budapest",
+            "destination": "barcelona",
+            "month": "2026-10",
+            "currency": "USD",
+        },
+    )
+
+    assert response.status_code == 200
+    assert TRANSLATIONS["hu"]["error_currency"] in response.get_data(
+        as_text=True,
+    )
+    assert len(calls) == 4
 
 
 def test_translation_keys_exist():
@@ -48,25 +164,58 @@ def test_translation_keys_exist():
         "new_search",
         "results",
         "set_home_city",
-        "swap_tooltip",
+        "swap_cities",
     }
     assert required.issubset(TRANSLATIONS["hu"])
     assert required.issubset(TRANSLATIONS["en"])
 
 
-def test_route_mapping_logic():
-    routes = [
-        {"arrivalAirport": {"code": "OPO"}},
-        {"arrivalAirportCode": "BUD"},
-        {"arrivalAirport": "MXP"},
-    ]
-    reachable = {
-        route.get("arrivalAirport", {}).get("code")
-        or route.get("arrivalAirportCode")
-        or route.get("arrivalAirport")
-        or ""
-        for route in routes
+def test_get_destinations_for_origin_uses_nested_arrival_airport_code(
+    monkeypatch,
+):
+    airports = {
+        "bud": ["BUD", "BUD2"],
+        "opo": ["OPO"],
+        "mxp": ["MXP"],
     }
-    assert "OPO" in reachable
-    assert "BUD" in reachable
-    assert "MXP" in reachable
+    requested_urls = []
+
+    class FakeResponse:
+        def __init__(self, routes):
+            self.routes = routes
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.routes
+
+    def fake_get(url, timeout):
+        requested_urls.append((url, timeout))
+        if url.endswith("/airport/BUD"):
+            return FakeResponse([
+                {"arrivalAirport": {"code": "OPO"}},
+                {"arrivalAirport": {"code": "MXP"}},
+            ])
+        return FakeResponse([
+            {"arrivalAirport": {"code": "OPO"}},
+        ])
+
+    monkeypatch.setattr(cli, "get_airports", lambda: airports)
+    monkeypatch.setattr(cli.requests, "get", fake_get)
+
+    destinations = cli.get_destinations_for_origin("BUD")
+
+    assert destinations == ["mxp", "opo"]
+    assert requested_urls == [
+        (
+            "https://www.ryanair.com/api/views/locate/"
+            "searchWidget/routes/en/airport/BUD",
+            30,
+        ),
+        (
+            "https://www.ryanair.com/api/views/locate/"
+            "searchWidget/routes/en/airport/BUD2",
+            30,
+        ),
+    ]

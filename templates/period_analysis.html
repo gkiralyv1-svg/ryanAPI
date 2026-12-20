@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="{{ language }}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BreezeHunt | Period Analysis</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="{{ url_for('static', filename='period-analysis.js') }}" defer></script>
+</head>
+<body class="breezehunt-page">
+    <main class="breezehunt-container">
+        <header class="breezehunt-header">
+            <div>
+                <h1>🌊 BreezeHunt</h1>
+                <p class="subtitle">Nazaré period analysis</p>
+            </div>
+            <nav class="breezehunt-nav" aria-label="Main navigation">
+                <a href="{{ url_for('index') }}">✈ Ryanair Finder</a>
+                <a href="{{ url_for('breezehunt') }}">🌊 BreezeHunt</a>
+                <a href="{{ url_for('breezehunt_period_analysis') }}" class="active" aria-current="page">📈 Period Analysis</a>
+            </nav>
+        </header>
+
+        <section class="analysis-panel">
+            <h2>Compare swell periods</h2>
+            <p>
+                Select dates from the current forecast window. The server checks
+                your range against the timestamps actually returned by the
+                configured seven-day forecast request.
+            </p>
+            <p class="analysis-source-note">
+                Forecast data only; these values are not verified historical observations.
+                Times are in Europe/Lisbon.
+            </p>
+            <form
+                id="analysis-form"
+                class="analysis-form"
+                data-api-url="{{ url_for('breezehunt_period_analysis_api') }}"
+            >
+                <div class="analysis-date-fields">
+                    <div class="field-group">
+                        <label for="start-date">Start date</label>
+                        <input id="start-date" name="start_date" type="date" required>
+                    </div>
+                    <div class="field-group">
+                        <label for="end-date">End date</label>
+                        <input id="end-date" name="end_date" type="date" required>
+                    </div>
+                </div>
+                <button id="analyze-button" type="submit">Start analysis</button>
+            </form>
+            <p id="analysis-status" class="analysis-status" role="status" aria-live="polite"></p>
+            <p id="analysis-error" class="error-message" role="alert" hidden></p>
+        </section>
+
+        <div id="analysis-results" hidden>
+            <p id="result-source" class="analysis-source-note"></p>
+            <p id="available-window" class="analysis-window"></p>
+
+            <section class="analysis-panel">
+                <h2>Period statistics</h2>
+                <div class="analysis-table-wrapper">
+                    <table class="analysis-table">
+                        <thead>
+                            <tr>
+                                <th>Variable</th>
+                                <th>Valid</th>
+                                <th>Min (s)</th>
+                                <th>Max (s)</th>
+                                <th>Mean (s)</th>
+                                <th>≥12 s count (%)</th>
+                                <th>≥14 s count (%)</th>
+                                <th>≥16 s count (%)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="period-statistics"></tbody>
+                    </table>
+                </div>
+                <p id="paired-statistics" class="analysis-window"></p>
+            </section>
+
+            <section class="analysis-charts">
+                <h2>Hourly time series</h2>
+                <article class="analysis-panel">
+                    <h3>Swell period comparison (s)</h3>
+                    <div class="analysis-chart-container"><canvas id="period-chart"></canvas></div>
+                </article>
+                <article class="analysis-panel">
+                    <h3>Swell height (m)</h3>
+                    <div class="analysis-chart-container"><canvas id="height-chart"></canvas></div>
+                </article>
+                <article class="analysis-panel">
+                    <h3>Swell direction (degrees)</h3>
+                    <div class="analysis-chart-container"><canvas id="direction-chart"></canvas></div>
+                </article>
+            </section>
+
+            <section class="analysis-panel">
+                <h2>Daily summary</h2>
+                <div class="analysis-table-wrapper">
+                    <table class="analysis-table">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Records</th>
+                                <th>Swell height min / max / mean (m)</th>
+                                <th>Period min / max / mean (s)</th>
+                                <th>Peak period min / max / mean (s)</th>
+                                <th>Mean paired difference (s)</th>
+                                <th>≥12 s count (period / peak)</th>
+                                <th>≥14 s count (period / peak)</th>
+                                <th>≥16 s count (period / peak)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="daily-summary"></tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </main>
+</body>
+</html>
